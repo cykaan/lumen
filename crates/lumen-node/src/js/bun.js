@@ -912,7 +912,13 @@ function serve(options) {
     return ws;
   };
 
-  const lu = globalThis.Lumen.serve((request, info) => fetchHandler(request, server), {
+  // The peer of every request whose response has not been sent yet.
+  const peers = new Map();
+  const lu = globalThis.Lumen.serve((request, info) => {
+    peers.set(request, info.remoteAddr);
+    return fetchHandler(request, server);
+  }, {
+    [Symbol.for("lumen.http.requestEnd")]: (request) => peers.delete(request),
     hostname: typeof options.hostname === "string" ? options.hostname : "0.0.0.0",
     port: typeof options.port === "number" ? options.port : 3000,
     onError: typeof options.error === "function" ? options.error : undefined,
@@ -932,7 +938,15 @@ function serve(options) {
     },
     fetch(req) { return fetchHandler(typeof req === "string" ? new Request(req) : req, server); },
     ref() {}, unref() {},
-    requestIP() { return null },
+    requestIP(request) {
+      const peer = peers.get(request);
+      if (!peer) return null; // finished, or not delivered by this server
+      return {
+        address: peer.hostname,
+        family: peer.hostname.includes(":") ? "IPv6" : "IPv4",
+        port: peer.port,
+      };
+    },
     // server.publish(topic, data): every subscriber, including the would-be publisher.
     publish(topic, data, _compress) { return publishTo(topic, data, null); },
     subscriberCount(topic) { const s = topics.get(String(topic)); return s ? s.size : 0; },

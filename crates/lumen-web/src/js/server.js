@@ -41,11 +41,13 @@ async function __dispatch(serverId, connId, method, url, headerPairs, bodyBytes,
   }
   if (!entry) return; // server was closed but a connection slipped through — drop it
 
-  entry.active.add(connId);
+  entry.active.set(connId, null);
   try {
     await __handleRequest(entry, connId, method, url, headerPairs, bodyBytes, remoteHost, remotePort, head);
   } finally {
+    const request = entry.active.get(connId);
     entry.active.delete(connId);
+    if (request) entry.onRequestEnd?.(request);
     if (entry.active.size === 0 && entry.stopped) entry.resolveFinished();
   }
 }
@@ -68,6 +70,7 @@ async function __handleRequest(entry, connId, method, url, headerPairs, bodyByte
     conn = { connId, upgraded: false, remoteAddress: remoteHost, url: request.url,
       method: request.method, key: request.headers.get("sec-websocket-key") };
     serverConnections.set(request, conn);
+    entry.active.set(connId, request);
     const info = { remoteAddr: { transport: "tcp", hostname: remoteHost, port: remotePort } };
     if (request.headers.has("upgrade")) {
       info.takeUpgrade = () => {
@@ -207,8 +210,9 @@ function serve(a, b) {
   const finished = new Promise((resolve) => {
     resolveFinished = resolve;
   });
-  const entry = { handler, onError, resolveFinished, active: new Set(), stopped: false,
-    onInvalidHeader: options[Symbol.for("lumen.http.invalidHeader")] };
+  const entry = { handler, onError, resolveFinished, active: new Map(), stopped: false,
+    onInvalidHeader: options[Symbol.for("lumen.http.invalidHeader")],
+    onRequestEnd: options[Symbol.for("lumen.http.requestEnd")] };
   __servers.set(serverId, entry);
 
   const shutdown = () => {
@@ -232,7 +236,9 @@ function serve(a, b) {
     shutdown,
     closeAllConnections() {
       __http_server.closeConnections(serverId);
+      const requests = [...entry.active.values()];
       entry.active.clear();
+      for (const request of requests) if (request) entry.onRequestEnd?.(request);
       if (entry.stopped) entry.resolveFinished();
     },
     ref() {},
